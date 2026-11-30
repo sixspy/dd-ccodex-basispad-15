@@ -29,6 +29,8 @@ window.DashboardView = {
         { label: "官方结算", value: s.official_settle_batches ?? "-" },
         { label: "钱包余额合计", value: (s.wallet_balance_sum ?? 0).toFixed?.(2) ?? s.wallet_balance_sum },
         { label: "合计未实现盈亏", value: (s.aggregate_upnl ?? 0).toFixed?.(2) ?? s.aggregate_upnl },
+        { label: "同簿同标争用痕", value: s.duo_contention_count ?? 0 },
+        { label: "双开违规组（须为0）", value: s.duo_open_violation ?? 0 },
       ];
     }
   }

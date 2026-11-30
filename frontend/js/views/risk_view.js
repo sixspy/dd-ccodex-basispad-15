@@ -1,5 +1,5 @@
 window.RiskView = {
-  props: ["limits", "requests", "sleeves"],
+  props: ["limits", "requests", "sleeves", "duoCheck"],
   emits: ["refresh"],
   data() {
     return { form: { code: "", sleeve_id: "", action: "freeze_sleeve" }, err: "" };
@@ -20,10 +20,46 @@ window.RiskView = {
     async approve(id) {
       try { await BasisAPI.approveRisk(id); this.$emit("refresh"); }
       catch (e) { this.err = e.message; }
+    },
+    sleeveCode(id) {
+      const s = (this.sleeves || []).find((x) => x.id === id);
+      return s ? s.code : id;
+    },
+    signalClass(sig) {
+      return sig === "red" ? "bad" : sig === "amber" ? "warn" : "ok";
+    },
+    signalText(sig) {
+      return sig === "red" ? "红灯·双开违规" : sig === "amber" ? "黄灯·有争用痕" : "绿灯·唯一";
     }
   },
   template: `
   <div>
+    <div class="panel">
+      <h3>同簿同标双单巡检
+        <span class="tag" :class="signalClass(duoCheck.overall)">
+          总信号：{{ signalText(duoCheck.overall) }}
+        </span>
+      </h3>
+      <p class="meta">风控服务独立联查 tickets 正式表（open/partial 唯一性）与争用痕；
+        红=同簿同标多笔正式 open 并存，黄=唯一性正常但发生过争用落败（败方正式零增），绿=唯一无争用。</p>
+      <table>
+        <thead><tr><th>策略簿</th><th>标的</th><th>正式 open/partial 数</th><th>双开违规</th><th>争用痕数</th><th>信号</th></tr></thead>
+        <tbody>
+          <tr v-for="c in duoCheck.checks" :key="c.sleeve_id + '-' + c.instrument_id">
+            <td>{{ sleeveCode(c.sleeve_id) }}</td>
+            <td>{{ c.instrument_id }}</td>
+            <td>{{ c.open_count }}</td>
+            <td>{{ c.duplicate_open ? "是" : "否" }}</td>
+            <td>{{ c.contention_count }}</td>
+            <td><span class="tag" :class="signalClass(c.signal)">{{ signalText(c.signal) }}</span></td>
+          </tr>
+          <tr v-if="!duoCheck.checks || !duoCheck.checks.length">
+            <td colspan="6" class="meta">暂无未完成委托</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="meta">双开违规组数：{{ duoCheck.violation_count }} ｜ 争用痕总数：{{ duoCheck.contention_total }}</p>
+    </div>
     <div class="panel">
       <h3>限额</h3>
       <table>

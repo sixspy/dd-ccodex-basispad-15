@@ -44,3 +44,26 @@ python scripts/count_loc.py
 - 中心化所行情桥（`cex_bridge`）
 
 接口固定返回 501，题面可点名。
+
+## basispad-15 同簿同标的双委托争用（甲路径，闸口封死）
+
+口径唯一、禁止与乙路径混用：同簿同标的**新开委托互斥**，第二笔正式委托**整笔拒写**
+（`tickets` 正式表零增），只在 `ticket_contention` 争用痕表与 `audit_logs` 留痕，绝不伪造成功；
+不设影子委托草案（乙路径）。
+
+- 锁键：`sleeve_inst_open:{sleeve_id}:{instrument_id}`，互斥判定、正式写入与锁释放同事务核销；
+  会话号（登录 token）即锁持有者，争用痕同时记录胜方/败方两路会话号与胜方正式委托 ID。
+- 库内兜底：`tickets` 上 `(sleeve_id, instrument_id)` 对 `open/partial` 的部分唯一索引，
+  锁被绕过也无法双开。
+- 风控服务独立联查 `GET /api/risk/duo-check`：双开红灯、有争用痕黄灯、唯一绿灯，
+  禁止把双开仓当单笔合规假绿；争用信号不并入正确性口径。
+- 对打命令行（两路真实会话并发）：
+
+```bash
+python -I scripts/race_sleeve_inst_order.py --base http://127.0.0.1:8040 \
+  --sleeve-id 1 --instrument-id 1
+```
+
+- 红测指纹（测试器标记〈双单辰互〉）：
+  `tests/feat_duo_order_write.py`、`tests/feat_duo_risk_fake.py`、`tests/feat_duo_race.py`。
+

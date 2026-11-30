@@ -33,5 +33,11 @@ def timeline(user=Depends(current_user)):
             "SELECT id, code, status, created_at, 'liq' AS kind FROM liquidation_queue ORDER BY id DESC LIMIT 20"
         ).fetchall():
             events.append(dict(r))
+        # 同簿同标争用痕单独成类，不与委托正式事件混口径
+        for r in conn.execute(
+            "SELECT id, requested_code AS code, lock_resource AS status, created_at,"
+            " 'ticket_contention' AS kind FROM ticket_contention ORDER BY id DESC LIMIT 30"
+        ).fetchall():
+            events.append(dict(r))
         events.sort(key=lambda x: x.get("created_at") or 0, reverse=True)
-        return events[:80]
+        return events[:100]

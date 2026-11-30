@@ -35,6 +35,61 @@ def list_limits(user=Depends(current_user)):
         return [dict(r) for r in conn.execute("SELECT * FROM risk_limits ORDER BY id").fetchall()]
 
 
+@router.get("/duo-check")
+def duo_open_check(user=Depends(current_user)):
+    """同簿同标双开仓巡检（风控服务独立联查，禁止把双开当单笔合规假绿）。
+
+    正确性口径在委托/锁服务（甲路径）；本端点只做风险信号，不参与写互斥：
+    - green：每组同簿同标至多一笔 open/partial 且无争用痕
+    - amber：唯一性正常但存在争用落败痕（有人抢过但被正式零增拦下）
+    - red：正式表出现同簿同标多笔 open/partial（无锁双成事故态）
+    """
+    with connect() as conn:
+        groups = conn.execute(
+            "SELECT sleeve_id, instrument_id, COUNT(*) AS open_count"
+            " FROM tickets WHERE status IN ('open','partial')"
+            " GROUP BY sleeve_id, instrument_id"
+        ).fetchall()
+        traces = conn.execute(
+            "SELECT sleeve_id, instrument_id, COUNT(*) AS c FROM ticket_contention"
+            " GROUP BY sleeve_id, instrument_id"
+        ).fetchall()
+        contention_map = {(r["sleeve_id"], r["instrument_id"]): r["c"] for r in traces}
+        checks = []
+        violation_count = 0
+        contention_total = conn.execute(
+            "SELECT COUNT(*) c FROM ticket_contention"
+        ).fetchone()["c"]
+        for g in groups:
+            duplicate = g["open_count"] > 1
+            if duplicate:
+                violation_count += 1
+                signal = "red"
+            elif contention_map.get((g["sleeve_id"], g["instrument_id"]), 0) > 0:
+                signal = "amber"
+            else:
+                signal = "green"
+            checks.append({
+                "sleeve_id": g["sleeve_id"],
+                "instrument_id": g["instrument_id"],
+                "open_count": g["open_count"],
+                "duplicate_open": duplicate,
+                "contention_count": contention_map.get(
+                    (g["sleeve_id"], g["instrument_id"]), 0
+                ),
+                "signal": signal,
+            })
+        overall = "red" if violation_count else (
+            "amber" if contention_total else "green"
+        )
+        return {
+            "overall": overall,
+            "violation_count": violation_count,
+            "contention_total": contention_total,
+            "checks": checks,
+        }
+
+
 @router.post("/limits")
 def upsert_limit(body: LimitBody, user=Depends(require_roles("admin"))):
     with connect() as conn:

@@ -31,6 +31,15 @@ def summary(user=Depends(current_user)):
         official_settle = conn.execute(
             "SELECT COUNT(*) c FROM settle_batches WHERE official=1"
         ).fetchone()["c"]
+        # basispad-15：同簿同标争用痕与双开违规（正式表唯一性）独立计数
+        duo_contention_count = conn.execute(
+            "SELECT COUNT(*) c FROM ticket_contention"
+        ).fetchone()["c"]
+        duo_open_violation = conn.execute(
+            "SELECT COUNT(*) c FROM (SELECT 1 FROM tickets"
+            " WHERE status IN ('open','partial')"
+            " GROUP BY sleeve_id, instrument_id HAVING COUNT(*) > 1)"
+        ).fetchone()["c"]
         wallet_bal = conn.execute("SELECT COALESCE(SUM(balance),0) s FROM wallets").fetchone()["s"]
         upnl = 0.0
         for p in conn.execute("SELECT * FROM positions WHERE qty != 0").fetchall():
@@ -50,4 +59,6 @@ def summary(user=Depends(current_user)):
             "official_settle_batches": official_settle,
             "wallet_balance_sum": wallet_bal,
             "aggregate_upnl": upnl,
+            "duo_contention_count": duo_contention_count,
+            "duo_open_violation": duo_open_violation,
         }

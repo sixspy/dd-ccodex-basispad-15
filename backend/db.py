@@ -24,9 +24,11 @@ PRODUCT_META = {
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    # 并发争用下写事务需要等待行级写锁，而非立即 OperationalError
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=15000")
     return conn
 
 
@@ -70,6 +72,7 @@ CREATE TABLE IF NOT EXISTS tickets(
   leverage REAL NOT NULL DEFAULT 1,
   created_by TEXT NOT NULL,
   created_at REAL NOT NULL,
+  mutex_session TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS fills(
@@ -234,6 +237,23 @@ CREATE TABLE IF NOT EXISTS write_locks(
   reason TEXT NOT NULL,
   expires_at REAL NOT NULL
 );
+-- 甲路径（basispad-15）：同簿同标的仅允许一笔未完成正式委托。
+-- 跨表正式零增的库内兜底：即使应用层锁被绕过，第二行 open/partial 也无法落库。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_one_open_per_sleeve_inst
+ON tickets(sleeve_id, instrument_id) WHERE status IN ('open','partial');
+-- 败方争用痕：正式委托零增，只留痕；不得据此伪造成功。
+CREATE TABLE IF NOT EXISTS ticket_contention(
+  id INTEGER PRIMARY KEY,
+  lock_resource TEXT NOT NULL,
+  sleeve_id INTEGER NOT NULL REFERENCES sleeves(id),
+  instrument_id INTEGER NOT NULL REFERENCES instruments(id),
+  requested_code TEXT NOT NULL,
+  winner_session TEXT NOT NULL,
+  loser_session TEXT NOT NULL,
+  winner_ticket_id INTEGER,
+  detail TEXT NOT NULL,
+  created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions(
   token TEXT PRIMARY KEY,
   username TEXT NOT NULL,
@@ -304,8 +324,8 @@ def _seed(conn: sqlite3.Connection) -> None:
     for row in _load_json("tickets.json"):
         conn.execute(
             "INSERT INTO tickets(code,sleeve_id,instrument_id,side,order_type,price,qty,"
-            "filled_qty,status,leverage,created_by,created_at,note)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "filled_qty,status,leverage,created_by,created_at,mutex_session,note)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["code"],
                 row["sleeve_id"],
@@ -319,6 +339,7 @@ def _seed(conn: sqlite3.Connection) -> None:
                 row.get("leverage", 1),
                 row["created_by"],
                 row.get("created_at", now),
+                row.get("mutex_session", ""),
                 row.get("note", ""),
             ),
         )
@@ -522,6 +543,10 @@ def _seed(conn: sqlite3.Connection) -> None:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        # 轻量迁移：旧库补 mutex_session 列（CREATE TABLE IF NOT EXISTS 不会改既有表）
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
+        if "mutex_session" not in cols:
+            conn.execute("ALTER TABLE tickets ADD COLUMN mutex_session TEXT NOT NULL DEFAULT ''")
         _seed(conn)
 
 
